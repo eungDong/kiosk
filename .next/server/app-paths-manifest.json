@@ -1,0 +1,4 @@
+{
+  "/page": "app/page.js",
+  "/api/tts/route": "app/api/tts/route.js"
+}
