@@ -3,7 +3,7 @@ import { getAIResponse } from "@/lib/openai";
 
 export async function POST(req: NextRequest) {
   try {
-    const { message, history } = await req.json();
+    const { message, history, cartItems } = await req.json();
 
     if (!message) {
       return NextResponse.json(
@@ -12,7 +12,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const aiResponse = await getAIResponse(message, history || []);
+    const aiResponse = await getAIResponse(message, history || [], cartItems || []);
 
     return NextResponse.json(aiResponse);
   } catch (error) {

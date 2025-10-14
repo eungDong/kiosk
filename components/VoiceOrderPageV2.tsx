@@ -10,7 +10,7 @@ import CartModal from "./CartModal";
 
 interface VoiceOrderPageProps {
   menus: MenuItem[];
-  onAddToCart: (menu: MenuItem) => void;
+  onAddToCart: (menu: MenuItem, quantity?: number) => void;
   onBack: () => void;
   cartItems: { menuItem: MenuItem; quantity: number }[];
   totalPrice: number;
@@ -34,15 +34,18 @@ export default function VoiceOrderPageV2({
     error,
     startAutoMode,
     reset,
+    pause,
+    resume,
     webTranscript,
     webError,
     processUserInput,
     resetTranscript,
-  } = useVoiceInteractionV2();
+  } = useVoiceInteractionV2(cartItems);
 
   const [isCheckoutModalOpen, setIsCheckoutModalOpen] = useState(false);
   const [isCartModalOpen, setIsCartModalOpen] = useState(false);
   const [orderNumber, setOrderNumber] = useState("");
+  const [processedResponseId, setProcessedResponseId] = useState<string | null>(null);
 
   // 컴포넌트 마운트 시 한 번만 실행
   useEffect(() => {
@@ -59,27 +62,42 @@ export default function VoiceOrderPageV2({
   // AI 응답에 따라 장바구니 추가 또는 결제 모달 열기
   useEffect(() => {
     if (aiResponse) {
+      // 고유 ID 생성 (응답 텍스트 + 액션 + 메뉴 ID로 식별)
+      const responseId = `${aiResponse.response_text}_${aiResponse.action}_${aiResponse.menu_ids?.join(',') || ''}`;
+
+      // 이미 처리한 응답이면 스킵
+      if (processedResponseId === responseId) {
+        console.log("⏭️ [장바구니] 이미 처리한 응답입니다. 스킵.");
+        return;
+      }
+
       // 장바구니에 메뉴 추가
       if (aiResponse.action === "add_to_cart" && aiResponse.menu_ids && aiResponse.menu_ids.length > 0) {
-        console.log("🛒 [장바구니] 메뉴 추가:", aiResponse.menu_ids);
-        aiResponse.menu_ids.forEach((menuId) => {
+        console.log("🛒 [장바구니] 메뉴 추가:", aiResponse.menu_ids, "수량:", aiResponse.quantities);
+        aiResponse.menu_ids.forEach((menuId, index) => {
           const menu = menus.find((m) => m.id === menuId);
           if (menu) {
-            onAddToCart(menu);
-            console.log("✅ [장바구니] 추가 완료:", menu.name);
+            // quantities 배열이 있으면 해당 수량을, 없으면 1을 사용
+            const quantity = aiResponse.quantities && aiResponse.quantities[index]
+              ? aiResponse.quantities[index]
+              : 1;
+            onAddToCart(menu, quantity);
+            console.log("✅ [장바구니] 추가 완료:", menu.name, "x", quantity);
           }
         });
+        setProcessedResponseId(responseId);
       }
 
       // 결제 모달 열기
       if (aiResponse.action === "checkout") {
         console.log("💳 [결제] 결제 모달 열기");
-        // 결제 모달 열기 전에 메인 음성 인식 중지
-        reset();
+        // 결제 모달 열기 전에 메인 음성 인식 일시 중지
+        pause();
         setIsCheckoutModalOpen(true);
+        setProcessedResponseId(responseId);
       }
     }
-  }, [aiResponse, reset, menus, onAddToCart]);
+  }, [aiResponse, pause, menus, onAddToCart, processedResponseId]);
 
   // Web Speech 결과가 들어오면 처리 - 안정적으로 한 번만 처리
   useEffect(() => {
@@ -158,9 +176,9 @@ export default function VoiceOrderPageV2({
 
 
   const handleCartCheckout = () => {
-    console.log("💳 [장바구니 결제] 장바구니에서 결제 버튼 클릭 - 메인 음성 중지");
-    // 메인 음성 인식 중지
-    reset();
+    console.log("💳 [장바구니 결제] 장바구니에서 결제 버튼 클릭 - 메인 음성 일시 중지");
+    // 메인 음성 인식 일시 중지
+    pause();
     setIsCartModalOpen(false);
     setIsCheckoutModalOpen(true);
   };
@@ -395,14 +413,15 @@ export default function VoiceOrderPageV2({
       <CheckoutModal
         isOpen={isCheckoutModalOpen}
         onClose={() => {
-          console.log("💳 [결제 모달] 닫기 - 메인 음성 재시작");
+          console.log("💳 [결제 모달] 닫기 - 메인 음성 재개");
           setIsCheckoutModalOpen(false);
-          // 결제 모달 닫을 때 메인 음성 인식 재시작
+          // 결제 모달 닫을 때 메인 음성 인식 재개
           setTimeout(() => {
-            startAutoMode();
+            resume();
           }, 500);
         }}
         totalPrice={totalPrice}
+        cartItems={cartItems}
         onConfirmPayment={handleConfirmPayment}
       />
     </div>

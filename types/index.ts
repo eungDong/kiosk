@@ -44,6 +44,7 @@ export interface AIResponse {
   category?: Category;
   subCategory?: SubCategory;
   menu_ids?: number[];
+  quantities?: number[]; // 각 메뉴의 수량 (menu_ids와 1:1 대응)
   reasoning?: string;
   menu_names?: string[];
 }

@@ -1,4 +1,4 @@
-// File: /Users/eungdong/Downloads/new_ver/app/api/tts/route.ts
+// File: /Users/eungdong/Downloads/new_ver_Kiosk/kiosk/app/api/tts/route.ts
 import * as entry from '../../../../../app/api/tts/route.js'
 import type { NextRequest } from 'next/server.js'
 

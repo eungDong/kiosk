@@ -1,10 +1,10 @@
 "use client";
 
 import { useState, useRef, useCallback } from "react";
-import { AIResponse, VoiceState } from "@/types";
+import { AIResponse, VoiceState, MenuItem } from "@/types";
 import { useWebSpeechRecognition } from "./useWebSpeechRecognition";
 
-export function useVoiceInteractionV2() {
+export function useVoiceInteractionV2(cartItems?: { menuItem: MenuItem; quantity: number }[]) {
   const [voiceState, setVoiceState] = useState<VoiceState>("idle");
   const [transcript, setTranscript] = useState<string>("");
   const [aiResponse, setAiResponse] = useState<AIResponse | null>(null);
@@ -15,6 +15,7 @@ export function useVoiceInteractionV2() {
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const hasGreetedRef = useRef(false);
+  const isPausedRef = useRef(false); // 외부에서 일시 정지 상태
 
   // Web Speech API 훅 사용
   const {
@@ -43,6 +44,7 @@ export function useVoiceInteractionV2() {
         body: JSON.stringify({
           message: userText,
           history: conversationHistory,
+          cartItems: cartItems || [],
         }),
       });
 
@@ -69,6 +71,14 @@ export function useVoiceInteractionV2() {
         { role: "assistant", content: aiData.response_text },
       ]);
 
+      // 결제 액션인 경우 TTS를 재생하지 않음 (결제 모달이 즉시 열림)
+      if (aiData.action === "checkout") {
+        console.log("💳 [결제 감지] TTS 재생 생략 - 음성 인식 중단");
+        stopListening();
+        setVoiceState("idle");
+        return;
+      }
+
       // TTS로 응답
       await speakResponse(aiData.response_text);
     } catch (err) {
@@ -76,12 +86,14 @@ export function useVoiceInteractionV2() {
       setError("음성 처리에 실패했습니다. 다시 말씀해주세요.");
       setVoiceState("idle");
 
-      // 에러 후 자동으로 다시 듣기 시작
-      setTimeout(() => {
-        startListening();
-      }, 2000);
+      // 에러 후 자동으로 다시 듣기 시작 (일시 정지 상태가 아닐 때만)
+      if (!isPausedRef.current) {
+        setTimeout(() => {
+          startListening();
+        }, 2000);
+      }
     }
-  }, [conversationHistory, startListening]);
+  }, [conversationHistory, startListening, cartItems]);
 
   // TTS로 응답 재생
   const speakResponse = useCallback(async (text: string) => {
@@ -121,11 +133,15 @@ export function useVoiceInteractionV2() {
         setVoiceState("idle");
         URL.revokeObjectURL(audioUrl);
 
-        // TTS 종료 후 음성 인식 재시작
-        console.log("✅ [TTS] 종료 - 음성 인식 재시작");
-        setTimeout(() => {
-          startListening();
-        }, 500);
+        // TTS 종료 후 음성 인식 재시작 (일시 정지 상태가 아닐 때만)
+        if (!isPausedRef.current) {
+          console.log("✅ [TTS] 종료 - 음성 인식 재시작");
+          setTimeout(() => {
+            startListening();
+          }, 500);
+        } else {
+          console.log("⏸️ [TTS] 종료 - 일시 정지 상태이므로 음성 인식 시작 안 함");
+        }
       };
 
       audio.onerror = () => {
@@ -133,10 +149,12 @@ export function useVoiceInteractionV2() {
         setVoiceState("idle");
         URL.revokeObjectURL(audioUrl);
 
-        // 에러 시에도 음성 인식 재시작
-        setTimeout(() => {
-          startListening();
-        }, 500);
+        // 에러 시에도 음성 인식 재시작 (일시 정지 상태가 아닐 때만)
+        if (!isPausedRef.current) {
+          setTimeout(() => {
+            startListening();
+          }, 500);
+        }
       };
 
       await audio.play();
@@ -145,10 +163,12 @@ export function useVoiceInteractionV2() {
       setError("음성 생성에 실패했습니다.");
       setVoiceState("idle");
 
-      // 에러 시에도 음성 인식 재시작
-      setTimeout(() => {
-        startListening();
-      }, 500);
+      // 에러 시에도 음성 인식 재시작 (일시 정지 상태가 아닐 때만)
+      if (!isPausedRef.current) {
+        setTimeout(() => {
+          startListening();
+        }, 500);
+      }
     }
   }, [startListening, stopListening]);
 
@@ -160,7 +180,7 @@ export function useVoiceInteractionV2() {
     }
 
     hasGreetedRef.current = true;
-    const greetingText = "안녕하세요! 스마트 키오스크입니다. 메뉴를 주문하시려면 원하시는 메뉴를 말씀해주세요. 메인 메뉴, 사이드 메뉴, 디저트 중에서 선택하실 수 있으며, 알레르기가 있으시면 말씀해주시면 맞는 메뉴를 추천해드리겠습니다. 무엇을 도와드릴까요?";
+    const greetingText = "안녕하세요! 주문하실 메뉴를 말씀해주세요.";
 
     console.log("👋 [인사말] TTS 생성 시작");
 
@@ -184,7 +204,27 @@ export function useVoiceInteractionV2() {
     setError(null);
     setConversationHistory([]);
     hasGreetedRef.current = false;
+    isPausedRef.current = false;
   }, [stopListening]);
+
+  // 일시 정지 - 음성 인식과 TTS 자동 재시작을 막음
+  const pause = useCallback(() => {
+    console.log("⏸️ [일시 정지] 메뉴 AI 음성 인식 중단");
+    isPausedRef.current = true;
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    stopListening();
+    setVoiceState("idle");
+  }, [stopListening]);
+
+  // 재개 - 음성 인식 다시 시작
+  const resume = useCallback(() => {
+    console.log("▶️ [재개] 메뉴 AI 음성 인식 재개");
+    isPausedRef.current = false;
+    startListening();
+  }, [startListening]);
 
   const startAutoMode = useCallback(() => {
     console.log("🚀 [자동 모드] 시작");
@@ -199,6 +239,8 @@ export function useVoiceInteractionV2() {
     conversationHistory,
     startAutoMode,
     reset,
+    pause,
+    resume,
     webTranscript,
     webError,
     processUserInput,

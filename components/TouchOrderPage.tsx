@@ -12,12 +12,22 @@ import { categories } from "@/data/menu";
 interface TouchOrderPageProps {
   menus: MenuItem[];
   onBack: () => void;
+  cartItems: CartItem[];
+  onAddToCart: (menu: MenuItem, quantity?: number) => void;
+  onUpdateQuantity: (menuId: number, quantity: number) => void;
+  onRemoveItem: (menuId: number) => void;
 }
 
-export default function TouchOrderPage({ menus, onBack }: TouchOrderPageProps) {
+export default function TouchOrderPage({
+  menus,
+  onBack,
+  cartItems,
+  onAddToCart,
+  onUpdateQuantity,
+  onRemoveItem,
+}: TouchOrderPageProps) {
   const [selectedCategory, setSelectedCategory] = useState<string>("All");
   const [selectedSubCategory, setSelectedSubCategory] = useState<string>("All");
-  const [cartItems, setCartItems] = useState<CartItem[]>([]);
   const [isCartModalOpen, setIsCartModalOpen] = useState(false);
   const [isMenuDetailModalOpen, setIsMenuDetailModalOpen] = useState(false);
   const [selectedMenu, setSelectedMenu] = useState<MenuItem | null>(null);
@@ -62,36 +72,6 @@ export default function TouchOrderPage({ menus, onBack }: TouchOrderPageProps) {
     );
   }, [cartItems]);
 
-  const handleAddToCart = (menu: MenuItem) => {
-    setCartItems((prev) => {
-      const existingItem = prev.find((item) => item.menuItem.id === menu.id);
-      if (existingItem) {
-        return prev.map((item) =>
-          item.menuItem.id === menu.id
-            ? { ...item, quantity: item.quantity + 1 }
-            : item
-        );
-      }
-      return [...prev, { menuItem: menu, quantity: 1 }];
-    });
-  };
-
-  const handleUpdateQuantity = (menuId: number, quantity: number) => {
-    if (quantity <= 0) {
-      handleRemoveItem(menuId);
-      return;
-    }
-    setCartItems((prev) =>
-      prev.map((item) =>
-        item.menuItem.id === menuId ? { ...item, quantity } : item
-      )
-    );
-  };
-
-  const handleRemoveItem = (menuId: number) => {
-    setCartItems((prev) => prev.filter((item) => item.menuItem.id !== menuId));
-  };
-
   const handleCheckout = () => {
     if (cartItems.length === 0) return;
     setIsCartModalOpen(false);
@@ -109,10 +89,9 @@ export default function TouchOrderPage({ menus, onBack }: TouchOrderPageProps) {
 
   const handleConfirmPayment = (paymentMethod: PaymentMethod) => {
     console.log("Payment confirmed:", { paymentMethod, cartItems, totalPrice });
-    setCartItems([]);
     setIsCheckoutModalOpen(false);
     setSelectedCategory("All");
-    // 초기 페이지로 이동
+    // 초기 페이지로 이동 (장바구니는 onBack에서 초기화됨)
     onBack();
   };
 
@@ -212,7 +191,7 @@ export default function TouchOrderPage({ menus, onBack }: TouchOrderPageProps) {
         isOpen={isMenuDetailModalOpen}
         onClose={() => setIsMenuDetailModalOpen(false)}
         menu={selectedMenu}
-        onAddToCart={handleAddToCart}
+        onAddToCart={onAddToCart}
       />
 
       {/* 장바구니 모달 */}
@@ -220,8 +199,8 @@ export default function TouchOrderPage({ menus, onBack }: TouchOrderPageProps) {
         isOpen={isCartModalOpen}
         onClose={() => setIsCartModalOpen(false)}
         cartItems={cartItems}
-        onUpdateQuantity={handleUpdateQuantity}
-        onRemoveItem={handleRemoveItem}
+        onUpdateQuantity={onUpdateQuantity}
+        onRemoveItem={onRemoveItem}
         onCheckout={handleCheckout}
       />
 
@@ -230,6 +209,7 @@ export default function TouchOrderPage({ menus, onBack }: TouchOrderPageProps) {
         isOpen={isCheckoutModalOpen}
         onClose={() => setIsCheckoutModalOpen(false)}
         totalPrice={totalPrice}
+        cartItems={cartItems}
         onConfirmPayment={handleConfirmPayment}
       />
 

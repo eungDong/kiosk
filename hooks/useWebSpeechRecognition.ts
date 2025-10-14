@@ -43,7 +43,7 @@ export function useWebSpeechRecognition() {
       const recognition = new SpeechRecognition();
       recognition.lang = 'ko-KR';
       recognition.continuous = true; // 연속 인식
-      recognition.interimResults = false; // 최종 결과만
+      recognition.interimResults = true; // 중간 결과도 받기 (더 빠른 반응)
       recognition.maxAlternatives = 1;
 
       recognition.onstart = () => {
@@ -55,9 +55,18 @@ export function useWebSpeechRecognition() {
 
       recognition.onresult = (event: any) => {
         const last = event.results.length - 1;
-        const text = event.results[last][0].transcript;
-        console.log('📝 [Web Speech] 인식된 텍스트:', text);
-        setTranscript(text);
+        const result = event.results[last];
+
+        // 최종 결과만 처리 (isFinal이 true일 때만)
+        if (result.isFinal) {
+          const text = result[0].transcript;
+          console.log('📝 [Web Speech] 인식된 텍스트 (최종):', text);
+          setTranscript(text);
+        } else {
+          // 중간 결과는 로그만 출력
+          const text = result[0].transcript;
+          console.log('📝 [Web Speech] 인식 중... (중간):', text);
+        }
       };
 
       recognition.onerror = (event: any) => {
@@ -152,7 +161,7 @@ export function useWebSpeechRecognition() {
               const newRecognition = new SpeechRecognition();
               newRecognition.lang = 'ko-KR';
               newRecognition.continuous = true;
-              newRecognition.interimResults = false;
+              newRecognition.interimResults = true;
               newRecognition.maxAlternatives = 1;
 
               // 이벤트 핸들러 재설정

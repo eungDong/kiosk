@@ -1,6 +1,7 @@
 import OpenAI from "openai";
 import { AIResponse } from "@/types";
 import { menuData } from "@/data/menu";
+import { priceToKorean } from "./numberToKorean";
 
 const openai = new OpenAI({
   apiKey: process.env.OPENAI_API_KEY,
@@ -41,11 +42,25 @@ export async function textToSpeech(text: string): Promise<ArrayBuffer> {
 
 export async function getAIResponse(
   userMessage: string,
-  conversationHistory: { role: "user" | "assistant"; content: string }[] = []
+  conversationHistory: { role: "user" | "assistant"; content: string }[] = [],
+  cartItems: { menuItem: { id: number; name: string; price: number }; quantity: number }[] = []
 ): Promise<AIResponse> {
   try {
+    // 장바구니 정보 포맷팅
+    const cartSummary = cartItems.length > 0
+      ? cartItems.map(item => `${item.menuItem.name} x ${item.quantity} = ${item.menuItem.price * item.quantity}원`).join('\n')
+      : '장바구니가 비어있습니다.';
+
+    const totalPrice = cartItems.reduce((sum, item) => sum + (item.menuItem.price * item.quantity), 0);
+    const totalPriceKorean = priceToKorean(totalPrice);
+
     const systemPrompt = `당신은 스마트 키오스크의 AI 주문 도우미입니다.
 사용자의 음성 주문을 듣고, 적절한 메뉴를 추천하거나 주문을 도와주세요.
+
+**현재 장바구니 상태:**
+${cartSummary}
+**총 결제 금액: ${totalPrice.toLocaleString()}원 (${totalPriceKorean})**
+**중요: 금액을 말할 때는 반드시 한글 표기를 사용하세요! (예: 50,000원 → 오만원)**
 
 사용 가능한 메뉴 (총 50개):
 ${menuData.map(m => `[ID:${m.id}] ${m.name} - ${m.category}/${m.subCategory}, ${m.price}원, ${m.calories}kcal, ${m.description}, 알레르기: ${m.allergens.join(', ') || '없음'}`).join('\n')}
@@ -63,6 +78,7 @@ ${menuData.map(m => `[ID:${m.id}] ${m.name} - ${m.category}/${m.subCategory}, ${
   "category": "메인 | 사이드 | 디저트 (메인 카테고리)",
   "subCategory": "세부 카테고리 이름 (서브 카테고리 요청 시)",
   "menu_ids": [메뉴 ID 배열 (특정 메뉴를 보여주거나 추천할 때)],
+  "quantities": [각 메뉴의 수량 배열 - menu_ids와 1:1 대응, add_to_cart 액션일 때 필수],
   "menu_names": ["메뉴 이름 배열 - 화면에 보이는 메뉴들의 이름을 모두 포함"],
   "reasoning": "메뉴를 추천하는 이유 (recommend 액션일 때만)"
 }
@@ -74,8 +90,12 @@ ${menuData.map(m => `[ID:${m.id}] ${m.name} - ${m.category}/${m.subCategory}, ${
 4. 가격 검색 (예: "가장 비싼", "5000원 이하") → 조건에 맞는 메뉴 추천하고, reasoning에 추천 이유를 작성하며, response_text에서도 추천 이유를 자연스럽게 포함하여 설명
 5. 칼로리 검색 (예: "저칼로리", "400칼로리 이하") → 조건에 맞는 메뉴 추천하고, reasoning에 추천 이유를 작성하며, response_text에서도 추천 이유를 자연스럽게 포함하여 설명
 6. 특정 메뉴 언급 (예: "불고기 덮밥") → action: "recommend", 해당 메뉴 ID 포함하고, reasoning에 추천 이유를 작성하며, response_text에서도 추천 이유를 자연스럽게 포함하여 설명
-7. **주문 의도** (예: "불고기 덮밥 주문할게", "짬뽕 주세요", "이거 주문할게") → action: "add_to_cart", menu_ids에 주문할 메뉴의 ID 포함, response_text에서 "네, [메뉴 이름]을 장바구니에 담았습니다. 추가로 주문하시거나 결제를 원하시면 말씀해주세요."
-8. **결제 의도** (예: "결제할게", "계산해줘", "주문 완료") → action: "checkout", response_text에서 "결제를 진행하겠습니다"
+7. **주문 의도** (예: "불고기 덮밥 주문할게", "짬뽕 2개 주세요", "불고기 덮밥 3개랑 짬뽕 2개 주세요", "불고기 덮밥 3개 주문하고 결제할게") → action: "add_to_cart", menu_ids에 주문할 메뉴의 ID 포함, **quantities에 각 메뉴의 수량을 menu_ids와 동일한 순서로 배열로 포함** (수량이 명시되지 않으면 1로 처리), response_text에서 "네, [메뉴 이름 수량개]를 장바구니에 담았습니다. 추가로 주문하시거나 결제를 원하시면 말씀해주세요."
+   예시:
+   - "불고기 덮밥 3개 주세요" → action: "add_to_cart", menu_ids: [1], quantities: [3], response_text: "네, 불고기 덮밥 3개를 장바구니에 담았습니다. 추가로 주문하시거나 결제를 원하시면 말씀해주세요."
+   - "짬뽕 2개랑 불고기 덮밥 주세요" → action: "add_to_cart", menu_ids: [짬뽕ID, 불고기덮밥ID], quantities: [2, 1]
+   - "불고기 덮밥 3개 주문하고 결제할게" → action: "add_to_cart", menu_ids: [1], quantities: [3], response_text: "네, 불고기 덮밥 3개를 장바구니에 담았습니다. 결제를 원하시면 '결제할게'라고 말씀해주세요."
+8. **결제 의도만** (예: "결제할게", "계산해줘", "주문 완료") → action: "checkout", response_text는 빈 문자열로 설정 (결제 모달이 자동으로 장바구니 내역과 금액을 읽어줌)
 9. 일반 대화 → action: "conversation"
 10. 응답은 반드시 유효한 JSON 형식
 11. 한국어로 자연스럽고 친절하게 대화
@@ -86,7 +106,9 @@ ${menuData.map(m => `[ID:${m.id}] ${m.name} - ${m.category}/${m.subCategory}, ${
     예시: "헤비한 음식을 찾으시는군요. 짬뽕, 제육볶음, 돈가스를 추천드립니다. 이 메뉴들을 추천드리는 이유는 칼로리가 높고 자극적인 맛으로 포만감을 주기 때문입니다."
 16. response_text는 항상 완전한 문장으로 작성하며, 메뉴 이름과 추천 이유를 모두 포함해야 함
 17. **장바구니 추가**: 사용자가 특정 메뉴를 언급하며 "주문", "주세요", "담아줘" 등의 의도를 보이면 반드시 action: "add_to_cart"로 처리하고, 해당 메뉴의 ID를 menu_ids에 포함해야 함
-18. 대화 맥락을 파악하여 이전에 추천했던 메뉴를 "이거 주세요" 같은 표현으로 주문하면, 해당 메뉴를 장바구니에 추가`;
+18. 대화 맥락을 파악하여 이전에 추천했던 메뉴를 "이거 주세요" 같은 표현으로 주문하면, 해당 메뉴를 장바구니에 추가
+19. **장바구니 조회**: 사용자가 "장바구니 보여줘", "뭐 담았어?" 같은 요청을 하면, 현재 장바구니 내역을 response_text에서 자세히 읽어주고 총액을 **한글로** 알려줌 (예: "현재 장바구니에 불고기 덮밥 1개가 담겨있습니다. 총 금액은 만원입니다.")
+20. **매우 중요**: 결제 시 반드시 위에 제공된 "현재 장바구니 상태"와 "총 결제 금액"을 참고하여 정확한 내역과 금액을 말해야 함. 추측하거나 기억에 의존하지 말고, 제공된 장바구니 정보를 사용할 것!`;
 
     const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [
       { role: "system", content: systemPrompt },

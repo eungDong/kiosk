@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
-import { PaymentMethod } from "@/types";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { PaymentMethod, MenuItem } from "@/types";
 import { useWebSpeechRecognition } from "@/hooks/useWebSpeechRecognition";
 import { priceToKorean } from "@/lib/numberToKorean";
 
@@ -9,31 +9,45 @@ interface CheckoutModalProps {
   isOpen: boolean;
   onClose: () => void;
   totalPrice: number;
+  cartItems: { menuItem: MenuItem; quantity: number }[];
   onConfirmPayment: (paymentMethod: PaymentMethod) => void;
 }
 
+// 상수
+const GREETING_DELAY = 300;
+const LISTENING_RESUME_DELAY = 500;
+const PAYMENT_PROCESSING_TIME = 2000;
+const AUTO_CLOSE_DELAY = 5000;
+
 // 주문번호 생성 함수
-function generateOrderNumber(): string {
+const generateOrderNumber = (): string => {
   const now = new Date();
   const year = now.getFullYear().toString().slice(-2);
   const month = (now.getMonth() + 1).toString().padStart(2, '0');
   const day = now.getDate().toString().padStart(2, '0');
   const random = Math.floor(Math.random() * 10000).toString().padStart(4, '0');
   return `${year}${month}${day}-${random}`;
-}
+};
+
+// 결제 방법 설정
+const PAYMENT_METHODS = {
+  card: { key: 'card' as PaymentMethod, name: '카드 결제', icon: '💳', color: 'blue' },
+  cash: { key: 'cash' as PaymentMethod, name: '현금 결제', icon: '💵', color: 'green' },
+  coupon: { key: 'coupon' as PaymentMethod, name: '쿠폰 결제', icon: '🎟️', color: 'purple' },
+} as const;
 
 export default function CheckoutModal({
   isOpen,
   onClose,
   totalPrice,
+  cartItems,
   onConfirmPayment,
 }: CheckoutModalProps) {
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethod | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isComplete, setIsComplete] = useState(false);
-  const [orderNumber, setOrderNumber] = useState<string>("");
-  const [voiceState, setVoiceState] = useState<"idle" | "listening" | "processing">("idle");
-  const [aiMessage, setAiMessage] = useState<string>("");
+  const [orderNumber, setOrderNumber] = useState("");
+  const [aiMessage, setAiMessage] = useState("");
   const [isConfirming, setIsConfirming] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -42,11 +56,33 @@ export default function CheckoutModal({
   const {
     isListening,
     transcript: webTranscript,
-    error: webError,
     startListening,
     stopListening,
     resetTranscript,
   } = useWebSpeechRecognition();
+
+  // 장바구니 요약 메모이제이션
+  const cartSummary = useMemo(() =>
+    cartItems.map(item => `${item.menuItem.name} ${item.quantity}개`).join(', '),
+    [cartItems]
+  );
+
+  // 가격 한글 표기 메모이제이션
+  const priceKorean = useMemo(() => priceToKorean(totalPrice), [totalPrice]);
+
+  // 오디오 정리 함수
+  const cleanupAudio = useCallback(() => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+  }, []);
+
+  // 음성 인식 재시작 조건 체크
+  const shouldResumeListening = useCallback(() =>
+    !isConfirming && !isProcessing && !isComplete,
+    [isConfirming, isProcessing, isComplete]
+  );
 
   // TTS로 음성 재생
   const speakText = useCallback(async (text: string) => {
@@ -56,149 +92,55 @@ export default function CheckoutModal({
 
       const ttsResponse = await fetch("/api/tts", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text }),
       });
 
-      if (!ttsResponse.ok) {
-        throw new Error("음성 생성 실패");
-      }
+      if (!ttsResponse.ok) throw new Error("음성 생성 실패");
 
       const audioBlob = await ttsResponse.blob();
       const audioUrl = URL.createObjectURL(audioBlob);
 
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current = null;
-      }
+      cleanupAudio();
 
       const audio = new Audio(audioUrl);
       audioRef.current = audio;
 
-      audio.onended = () => {
+      const handleAudioEnd = () => {
         console.log("✅ [결제 TTS] 음성 재생 완료");
         URL.revokeObjectURL(audioUrl);
-
-        // 음성 재생 후 다시 듣기 시작
-        if (!isConfirming && !isProcessing && !isComplete) {
-          setTimeout(() => {
-            startListening();
-          }, 500);
+        if (shouldResumeListening()) {
+          setTimeout(startListening, LISTENING_RESUME_DELAY);
         }
       };
 
+      audio.onended = handleAudioEnd;
       audio.onerror = () => {
         console.error("❌ [결제 TTS] 음성 재생 실패");
-        URL.revokeObjectURL(audioUrl);
-        if (!isConfirming && !isProcessing && !isComplete) {
-          setTimeout(() => {
-            startListening();
-          }, 500);
-        }
+        handleAudioEnd();
       };
 
       await audio.play();
     } catch (err) {
       console.error("❌ [결제 TTS] 에러:", err);
-      if (!isConfirming && !isProcessing && !isComplete) {
-        setTimeout(() => {
-          startListening();
-        }, 500);
+      if (shouldResumeListening()) {
+        setTimeout(startListening, LISTENING_RESUME_DELAY);
       }
     }
-  }, [startListening, stopListening, isConfirming, isProcessing, isComplete]);
+  }, [stopListening, startListening, cleanupAudio, shouldResumeListening]);
 
   // 초기 인사말
   useEffect(() => {
     if (isOpen && !hasGreetedRef.current) {
       hasGreetedRef.current = true;
-      const priceKorean = priceToKorean(totalPrice);
-      const greeting = `총 결제 금액은 ${priceKorean} 입니다. 결제 방법을 선택해주세요. 카드 결제, 현금 결제, 쿠폰 결제 중 하나를 말씀해주세요.`;
+      const greeting = `주문하신 메뉴는 ${cartSummary}입니다. 총 결제 금액은 ${priceKorean}입니다. 결제 방법을 선택해주세요. 카드 결제, 현금 결제, 쿠폰 결제 중 하나를 말씀해주세요. 취소를 원하시면 취소라고 말씀해주세요.`;
       setAiMessage(greeting);
-      speakText(greeting);
+      setTimeout(() => speakText(greeting), GREETING_DELAY);
     }
-  }, [isOpen, totalPrice, speakText]);
+  }, [isOpen, cartSummary, priceKorean, speakText]);
 
-  // 음성 입력 처리
-  useEffect(() => {
-    if (webTranscript && isOpen && !isProcessing && !isComplete) {
-      console.log("📥 [결제] 음성 입력:", webTranscript);
-      resetTranscript();
-      processVoiceInput(webTranscript);
-    }
-  }, [webTranscript, isOpen, isProcessing, isComplete]);
-
-  // 음성 입력 처리 함수
-  const processVoiceInput = async (input: string) => {
-    const lowerInput = input.toLowerCase().replace(/\s+/g, '');
-
-    if (isConfirming && selectedMethod) {
-      // 확인 단계
-      if (lowerInput.includes('네') || lowerInput.includes('예') || lowerInput.includes('확인') || lowerInput.includes('결제')) {
-        setIsConfirming(false);
-        stopListening();
-        await handlePayment();
-      } else if (lowerInput.includes('아니') || lowerInput.includes('취소') || lowerInput.includes('다시')) {
-        setIsConfirming(false);
-        setSelectedMethod(null);
-        const message = "다시 결제 방법을 선택해주세요. 카드 결제, 현금 결제, 쿠폰 결제 중 하나를 말씀해주세요.";
-        setAiMessage(message);
-        await speakText(message);
-      }
-    } else {
-      // 결제 방법 선택 단계
-      let method: PaymentMethod | null = null;
-      let methodName = "";
-
-      if (lowerInput.includes('카드')) {
-        method = 'card';
-        methodName = '카드 결제';
-      } else if (lowerInput.includes('현금')) {
-        method = 'cash';
-        methodName = '현금 결제';
-      } else if (lowerInput.includes('쿠폰')) {
-        method = 'coupon';
-        methodName = '쿠폰 결제';
-      }
-
-      if (method) {
-        setSelectedMethod(method);
-        setIsConfirming(true);
-        const priceKorean = priceToKorean(totalPrice);
-        const confirmMessage = `${methodName}로 ${priceKorean}을 결제하시겠습니까? 네 또는 아니오로 답해주세요.`;
-        setAiMessage(confirmMessage);
-        await speakText(confirmMessage);
-      } else {
-        const message = "결제 방법을 인식하지 못했습니다. 카드 결제, 현금 결제, 쿠폰 결제 중 하나를 말씀해주세요.";
-        setAiMessage(message);
-        await speakText(message);
-      }
-    }
-  };
-
-  useEffect(() => {
-    if (!isOpen) {
-      setSelectedMethod(null);
-      setIsProcessing(false);
-      setIsComplete(false);
-      setOrderNumber("");
-      setVoiceState("idle");
-      setAiMessage("");
-      setIsConfirming(false);
-      hasGreetedRef.current = false;
-      stopListening();
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current = null;
-      }
-    }
-  }, [isOpen, stopListening]);
-
-  if (!isOpen) return null;
-
-  const handlePayment = async () => {
+  // 결제 처리
+  const handlePayment = useCallback(async () => {
     if (!selectedMethod) return;
 
     stopListening();
@@ -208,13 +150,10 @@ export default function CheckoutModal({
     setAiMessage(processingMessage);
     await speakText(processingMessage);
 
-    // 결제 처리 시뮬레이션
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    await new Promise(resolve => setTimeout(resolve, PAYMENT_PROCESSING_TIME));
 
-    // 주문번호 생성
     const newOrderNumber = generateOrderNumber();
     setOrderNumber(newOrderNumber);
-
     setIsProcessing(false);
     setIsComplete(true);
 
@@ -222,38 +161,107 @@ export default function CheckoutModal({
     setAiMessage(completeMessage);
     await speakText(completeMessage);
 
-    // 5초 후 자동으로 초기 페이지로 이동
     setTimeout(() => {
       onConfirmPayment(selectedMethod);
       setIsComplete(false);
       setSelectedMethod(null);
       setOrderNumber("");
-    }, 5000);
-  };
+    }, AUTO_CLOSE_DELAY);
+  }, [selectedMethod, stopListening, speakText, onConfirmPayment]);
 
+  // 음성 입력 처리
+  const processVoiceInput = useCallback(async (input: string) => {
+    const lowerInput = input.toLowerCase().replace(/\s+/g, '');
+
+    if (isConfirming && selectedMethod) {
+      // 확인 단계
+      if (['네', '예', '확인', '결제'].some(word => lowerInput.includes(word))) {
+        setIsConfirming(false);
+        stopListening();
+        await handlePayment();
+      } else if (['아니', '취소', '다시'].some(word => lowerInput.includes(word))) {
+        setIsConfirming(false);
+        setSelectedMethod(null);
+        const message = "다시 결제 방법을 선택해주세요. 카드 결제, 현금 결제, 쿠폰 결제 중 하나를 말씀해주세요.";
+        setAiMessage(message);
+        await speakText(message);
+      }
+      return;
+    }
+
+    // 취소 명령 처리
+    if (lowerInput.includes('취소')) {
+      console.log("❌ [결제 취소] 음성으로 취소 명령 받음");
+      stopListening();
+      cleanupAudio();
+      onClose();
+      return;
+    }
+
+    // 결제 방법 선택
+    const methodEntry = Object.entries(PAYMENT_METHODS).find(([key]) =>
+      lowerInput.includes(key === 'card' ? '카드' : key === 'cash' ? '현금' : '쿠폰')
+    );
+
+    if (methodEntry) {
+      const [, method] = methodEntry;
+      setSelectedMethod(method.key);
+      setIsConfirming(true);
+      const confirmMessage = `${method.name}로 ${priceKorean}을 결제하시겠습니까? 네 또는 아니오로 답해주세요.`;
+      setAiMessage(confirmMessage);
+      await speakText(confirmMessage);
+    } else {
+      const message = "결제 방법을 인식하지 못했습니다. 카드 결제, 현금 결제, 쿠폰 결제 중 하나를 말씀해주세요. 취소를 원하시면 '취소'라고 말씀해주세요.";
+      setAiMessage(message);
+      await speakText(message);
+    }
+  }, [isConfirming, selectedMethod, priceKorean, stopListening, cleanupAudio, onClose, handlePayment, speakText]);
+
+  // 음성 입력 처리 useEffect
+  useEffect(() => {
+    if (webTranscript && isOpen && !isProcessing && !isComplete) {
+      console.log("📥 [결제] 음성 입력:", webTranscript);
+      resetTranscript();
+      processVoiceInput(webTranscript);
+    }
+  }, [webTranscript, isOpen, isProcessing, isComplete, resetTranscript, processVoiceInput]);
+
+  // 모달 닫힐 때 초기화
+  useEffect(() => {
+    if (!isOpen) {
+      setSelectedMethod(null);
+      setIsProcessing(false);
+      setIsComplete(false);
+      setOrderNumber("");
+      setAiMessage("");
+      setIsConfirming(false);
+      hasGreetedRef.current = false;
+      stopListening();
+      cleanupAudio();
+    }
+  }, [isOpen, stopListening, cleanupAudio]);
+
+  if (!isOpen) return null;
+
+  // 결제 완료 화면
   if (isComplete) {
     return (
       <div className="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4">
         <div className="bg-white rounded-3xl shadow-2xl p-12 max-w-2xl text-center">
           <div className="text-9xl mb-6 animate-bounce">✅</div>
-          <h2 className="text-4xl font-bold text-green-600 mb-6">
-            결제가 완료되었습니다!
-          </h2>
+          <h2 className="text-4xl font-bold text-green-600 mb-6">결제가 완료되었습니다!</h2>
           <div className="bg-gray-100 rounded-2xl p-6 mb-6">
             <p className="text-xl text-gray-600 mb-2">주문번호</p>
             <p className="text-5xl font-bold text-blue-600">{orderNumber}</p>
           </div>
-          <p className="text-2xl text-gray-600 mb-4">
-            주문번호를 확인하시고 기다려주세요.
-          </p>
-          <p className="text-lg text-gray-500">
-            5초 후 자동으로 초기 화면으로 이동합니다...
-          </p>
+          <p className="text-2xl text-gray-600 mb-4">주문번호를 확인하시고 기다려주세요.</p>
+          <p className="text-lg text-gray-500">5초 후 자동으로 초기 화면으로 이동합니다...</p>
         </div>
       </div>
     );
   }
 
+  // 결제 처리 중 화면
   if (isProcessing) {
     return (
       <div className="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4">
@@ -266,6 +274,7 @@ export default function CheckoutModal({
     );
   }
 
+  // 결제 방법 선택 화면
   return (
     <div className="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4">
       <div className="bg-white rounded-3xl shadow-2xl w-full max-w-4xl overflow-hidden">
@@ -275,7 +284,6 @@ export default function CheckoutModal({
         </div>
 
         <div className="p-8">
-          {/* AI 안내 메시지 */}
           {aiMessage && (
             <div className="bg-gradient-to-r from-purple-100 to-blue-100 rounded-2xl shadow-lg p-6 mb-6 border-4 border-purple-300">
               <div className="flex items-center gap-4">
@@ -295,65 +303,26 @@ export default function CheckoutModal({
           </h3>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
-            <button
-              onClick={() => {
-                console.log("💳 [버튼] 카드 결제 선택");
-                setSelectedMethod("card");
-                // 버튼 클릭 시 음성 인식 일시 중지
-                stopListening();
-              }}
-              className={`
-                p-8 rounded-2xl border-4 transition-all text-center
-                ${
-                  selectedMethod === "card"
-                    ? "border-blue-600 bg-blue-50 shadow-lg scale-105"
-                    : "border-gray-200 hover:border-blue-300 hover:shadow-md"
-                }
-              `}
-            >
-              <div className="text-7xl mb-4">💳</div>
-              <h4 className="text-2xl font-bold text-gray-900">카드 결제</h4>
-            </button>
-
-            <button
-              onClick={() => {
-                console.log("💵 [버튼] 현금 결제 선택");
-                setSelectedMethod("cash");
-                // 버튼 클릭 시 음성 인식 일시 중지
-                stopListening();
-              }}
-              className={`
-                p-8 rounded-2xl border-4 transition-all text-center
-                ${
-                  selectedMethod === "cash"
-                    ? "border-green-600 bg-green-50 shadow-lg scale-105"
-                    : "border-gray-200 hover:border-green-300 hover:shadow-md"
-                }
-              `}
-            >
-              <div className="text-7xl mb-4">💵</div>
-              <h4 className="text-2xl font-bold text-gray-900">현금 결제</h4>
-            </button>
-
-            <button
-              onClick={() => {
-                console.log("🎟️ [버튼] 쿠폰 결제 선택");
-                setSelectedMethod("coupon");
-                // 버튼 클릭 시 음성 인식 일시 중지
-                stopListening();
-              }}
-              className={`
-                p-8 rounded-2xl border-4 transition-all text-center
-                ${
-                  selectedMethod === "coupon"
-                    ? "border-purple-600 bg-purple-50 shadow-lg scale-105"
-                    : "border-gray-200 hover:border-purple-300 hover:shadow-md"
-                }
-              `}
-            >
-              <div className="text-7xl mb-4">🎟️</div>
-              <h4 className="text-2xl font-bold text-gray-900">쿠폰 결제</h4>
-            </button>
+            {Object.values(PAYMENT_METHODS).map(method => (
+              <button
+                key={method.key}
+                onClick={() => {
+                  console.log(`${method.icon} [버튼] ${method.name} 선택`);
+                  setSelectedMethod(method.key);
+                  stopListening();
+                }}
+                className={`
+                  p-8 rounded-2xl border-4 transition-all text-center
+                  ${selectedMethod === method.key
+                    ? `border-${method.color}-600 bg-${method.color}-50 shadow-lg scale-105`
+                    : 'border-gray-200 hover:border-' + method.color + '-300 hover:shadow-md'
+                  }
+                `}
+              >
+                <div className="text-7xl mb-4">{method.icon}</div>
+                <h4 className="text-2xl font-bold text-gray-900">{method.name}</h4>
+              </button>
+            ))}
           </div>
 
           <div className="flex gap-4">
@@ -368,14 +337,13 @@ export default function CheckoutModal({
               disabled={!selectedMethod}
               className={`
                 flex-1 font-bold py-6 rounded-2xl text-2xl transition-colors
-                ${
-                  selectedMethod
-                    ? "bg-blue-600 hover:bg-blue-700 text-white"
-                    : "bg-gray-300 text-gray-500 cursor-not-allowed"
+                ${selectedMethod
+                  ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                  : 'bg-gray-300 text-gray-500 cursor-not-allowed'
                 }
               `}
             >
-              {selectedMethod ? "결제하기" : "결제 방법을 선택하세요"}
+              {selectedMethod ? '결제하기' : '결제 방법을 선택하세요'}
             </button>
           </div>
         </div>

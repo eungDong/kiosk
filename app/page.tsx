@@ -22,17 +22,22 @@ export default function Home() {
     setCartItems([]);
   };
 
-  const handleAddToCart = (menu: MenuItem) => {
+  const handleAddToCart = (menu: MenuItem, quantity: number = 1) => {
+    console.log("🛒 [page.tsx handleAddToCart] 호출됨:", menu.name, "수량:", quantity);
     setCartItems((prev) => {
       const existingItem = prev.find((item) => item.menuItem.id === menu.id);
       if (existingItem) {
-        return prev.map((item) =>
+        const updated = prev.map((item) =>
           item.menuItem.id === menu.id
-            ? { ...item, quantity: item.quantity + 1 }
+            ? { ...item, quantity: item.quantity + quantity }
             : item
         );
+        console.log("✅ [page.tsx handleAddToCart] 기존 항목 수량 업데이트:", updated);
+        return updated;
       }
-      return [...prev, { menuItem: menu, quantity: 1 }];
+      const newCart = [...prev, { menuItem: menu, quantity }];
+      console.log("✅ [page.tsx handleAddToCart] 새 항목 추가:", newCart);
+      return newCart;
     });
   };
 
@@ -56,16 +61,25 @@ export default function Home() {
     return <ModeSelection onSelectMode={handleSelectMode} />;
   }
 
+  const totalPrice = cartItems.reduce(
+    (sum, item) => sum + item.menuItem.price * item.quantity,
+    0
+  );
+
   if (mode === "touch") {
-    return <TouchOrderPage menus={menuData} onBack={handleBack} />;
+    return (
+      <TouchOrderPage
+        menus={menuData}
+        onBack={handleBack}
+        cartItems={cartItems}
+        onAddToCart={handleAddToCart}
+        onUpdateQuantity={handleUpdateQuantity}
+        onRemoveItem={handleRemoveItem}
+      />
+    );
   }
 
   if (mode === "voice") {
-    const totalPrice = cartItems.reduce(
-      (sum, item) => sum + item.menuItem.price * item.quantity,
-      0
-    );
-
     return (
       <VoiceOrderPageV2
         menus={menuData}
