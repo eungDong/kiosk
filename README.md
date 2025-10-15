@@ -287,10 +287,361 @@ smart-kiosk/
 
 메뉴 데이터는 Open AI 를 통해 임의의 메뉴 및 정보들을 사용하였습니다.
 
+## 전체 시스템 흐름 상세 가이드
+
+### 📋 전체 흐름 개요
+
+```
+시작 → 얼굴 인식 → 주문 방식 선택 → 주문 진행 → 결제 → 완료
+```
+
+---
+
+### 1️⃣ 시작 화면 - 얼굴 인식 단계
+
+**파일**: `components/FaceRecognition.tsx`
+
+사용자가 키오스크에 접근하면 가장 먼저 얼굴 인식 화면이 나타납니다.
+
+#### 주요 함수 및 동작
+
+| 함수 | 설명 |
+|------|------|
+| `startCamera()` | 카메라를 켜서 사용자의 얼굴을 비춥니다 |
+| `speakText()` | "안녕하세요. 얼굴 인식 화면입니다..."라는 음성 안내를 재생합니다 |
+| `useWebSpeechRecognition` | 사용자의 음성을 듣고 텍스트로 변환합니다 |
+| `processVoiceCommand()` | 사용자가 "시작" 또는 "건너뛰기"라고 말하면 그에 맞게 동작합니다 |
+
+#### 얼굴 인식 선택 시 흐름
+
+```
+handleStartDetection()
+  ↓
+captureMultipleFrames() → 3초 동안 5장의 사진 촬영
+  ↓
+detectAgeFromFrames() → Face++ API로 나이 분석
+  ↓
+onAgeDetected(나이) → 다음 화면으로 이동
+```
+
+#### 건너뛰기 선택 시
+
+```
+onSkip() → 바로 주문 방식 선택 화면으로 이동
+```
+
+---
+
+### 2️⃣ 주문 방식 선택 화면
+
+**파일**: `components/ModeSelection.tsx`
+
+얼굴 인식이 끝나면(또는 건너뛰면) 터치 주문과 음성 주문 중 하나를 선택하는 화면이 나옵니다.
+
+#### 주요 동작
+
+| 함수 | 설명 |
+|------|------|
+| `speakText()` | "주문 방식 선택 화면입니다. 터치 주문을 원하시면 '터치'라고..."라는 음성 안내 재생 |
+| `processVoiceCommand()` | 사용자가 "터치" 또는 "음성"이라고 말하면 해당 모드로 전환 |
+| `onSelectMode("touch")` | 터치 주문 모드로 이동 |
+| `onSelectMode("voice")` | 음성 주문 모드로 이동 |
+
+---
+
+### 3️⃣-A 터치 주문 모드
+
+**파일**: `components/TouchOrderPage.tsx`
+
+전통적인 키오스크처럼 화면을 터치하여 주문합니다.
+
+#### 주요 기능
+
+- 메뉴 카테고리별로 분류하여 표시
+- 장바구니에 메뉴 추가/삭제
+- 수량 조절
+- 결제하기
+
+---
+
+### 3️⃣-B 음성 주문 모드 (핵심 기능)
+
+**파일**: `components/VoiceOrderPageV2.tsx`, `hooks/useVoiceInteractionV2.ts`
+
+음성으로 대화하며 주문하는 모드입니다. 이 부분이 가장 복잡하고 중요한 부분입니다.
+
+#### 🎯 음성 주문의 핵심 흐름 (8단계)
+
+##### **1단계: 초기 인사말**
+```typescript
+playGreeting() // "안녕하세요! 주문하실 메뉴를 말씀해주세요."
+  ↓
+startAutoMode() // 자동 모드 시작
+```
+
+##### **2단계: 사용자 음성 듣기**
+```typescript
+useWebSpeechRecognition // Web Speech API로 실시간 음성 → 텍스트 변환
+// 예: "불고기 덮밥 주세요" → 텍스트로 변환
+```
+
+##### **3단계: AI가 음성 이해하기**
+```typescript
+processUserInput() // 사용자가 말한 텍스트 처리
+  ↓
+/api/chat 엔드포인트로 요청
+  ↓
+OpenAI GPT-4가 사용자의 의도 분석
+```
+
+**AI가 이해하는 명령어들:**
+
+| 사용자 발화 | AI 분석 결과 | action |
+|------------|-------------|--------|
+| "메인 메뉴 보여줘" | 카테고리 요청 | `show_category` |
+| "한식 보여줘" | 세부 카테고리 | `show_subcategory` |
+| "매운 거 추천해줘" | 메뉴 추천 | `recommend` |
+| "땅콩 알레르기 있어요" | 알레르기 필터링 | 땅콩 제외 메뉴 추천 |
+| "불고기 덮밥 2개 주세요" | 주문 추가 | `add_to_cart`, quantities: [2] |
+| "결제할게" | 결제 요청 | `checkout` |
+
+##### **4단계: AI 응답 생성**
+```typescript
+getAIResponse() // GPT-4가 JSON 형식으로 응답 반환
+```
+
+**응답 예시:**
+```json
+{
+  "response_text": "불고기 덮밥을 추천드립니다. 10,000원입니다.",
+  "action": "recommend",
+  "menu_ids": [1],
+  "menu_names": ["불고기 덮밥"]
+}
+```
+
+##### **5단계: TTS로 응답 재생**
+```typescript
+speakResponse() // OpenAI TTS API로 음성 변환 및 재생
+// 음성 재생이 끝나면 자동으로 다시 듣기 시작
+```
+
+##### **6단계: 화면에 메뉴 표시**
+```typescript
+filteredMenus // AI가 추천한 메뉴들을 화면에 표시
+// 사용자는 음성으로 "이거 주세요"라고 말하거나 화면 터치 가능
+```
+
+##### **7단계: 장바구니에 추가**
+```typescript
+if (action === "add_to_cart") {
+  onAddToCart(menu, quantity) // 해당 메뉴를 장바구니에 추가
+}
+```
+
+##### **8단계: 결제**
+```typescript
+사용자: "결제할게"
+  ↓
+pause() // 메인 음성 인식 일시 중지
+  ↓
+CheckoutModal 열림
+```
+
+---
+
+### 4️⃣ 결제 화면
+
+**파일**: `components/CheckoutModal.tsx`
+
+결제 화면도 음성으로 제어할 수 있습니다.
+
+#### 주요 동작 흐름
+
+```typescript
+speakText("총 결제 금액은 만오천원입니다. 결제 방법을 선택해주세요...")
+  ↓
+processVoiceInput() // "카드", "현금", "쿠폰" 중 인식
+  ↓
+확인 단계: "카드로 만오천원을 결제하시겠습니까?"
+  ↓
+사용자: "네" 또는 "아니오"
+  ↓
+handlePayment() // 결제 처리 (시뮬레이션)
+  ↓
+주문번호 생성 및 표시
+```
+
+#### 결제 취소 시
+```typescript
+resumeWithGreeting() // "다시 돌아오셨군요! 주문하실 메뉴를 말씀해주세요."
+// 메인 음성 인식 재개
+```
+
+---
+
+### 🔧 주요 핵심 기술
+
+#### 1. 음성 인식 (STT - Speech to Text)
+
+- **Web Speech API**: 브라우저 내장 기능으로 사용자의 음성을 실시간으로 텍스트로 변환
+- `useWebSpeechRecognition` 훅에서 관리
+- Chrome 브라우저에서만 작동
+
+#### 2. AI 대화 처리
+
+- **OpenAI GPT-4**: 사용자의 말을 이해하고 적절한 응답과 행동을 결정
+- `/api/chat` 엔드포인트에서 처리
+- `getAIResponse()` 함수가 GPT-4와 통신
+- 50개의 메뉴 정보를 모두 GPT에게 제공하여 정확한 추천 가능
+
+#### 3. 음성 합성 (TTS - Text to Speech)
+
+- **OpenAI TTS API**: AI의 응답을 자연스러운 음성으로 변환
+- `/api/tts` 엔드포인트에서 처리
+- `textToSpeech()` 함수가 OpenAI TTS와 통신
+- "nova" 목소리 사용
+
+#### 4. 얼굴 인식
+
+- **Face++ API**: 사용자의 나이를 자동으로 감지
+- `/api/face-detection` 엔드포인트에서 처리
+- 5장의 사진을 찍어서 평균 나이를 계산
+- 60세 이상이면 자동으로 음성 주문 모드 추천
+
+---
+
+### 🎨 특별한 기능들
+
+#### 1. 에코 방지 (Echo Cancellation)
+
+TTS가 재생되는 동안에는 음성 인식을 일시 중지하여 AI가 자신의 목소리를 듣고 반응하는 것을 방지합니다.
+
+```typescript
+stopListening()  // TTS 시작 시 음성 인식 중지
+  ↓
+TTS 재생 중...
+  ↓
+startListening() // TTS 종료 후 음성 인식 재개
+```
+
+#### 2. 일시 정지/재개 시스템
+
+```typescript
+pause()              // 결제 모달이 열릴 때 메인 음성 인식 중지
+resume()             // 결제 모달이 닫힐 때 음성 인식 재개
+resumeWithGreeting() // 인사말과 함께 재개
+isPausedRef          // 일시 정지 상태 기억
+```
+
+#### 3. 중복 처리 방지
+
+```typescript
+processedResponseId // 같은 AI 응답을 두 번 처리하지 않도록 방지
+// 장바구니에 메뉴가 중복으로 추가되는 것을 방지
+```
+
+#### 4. 대화 기록 (Conversation History)
+
+```typescript
+conversationHistory // 사용자와 AI의 대화 내용 저장
+// GPT가 이전 대화를 기억하여 맥락에 맞는 응답 생성
+// 예: "이거 주세요" → 이전에 추천한 메뉴를 주문
+```
+
+#### 5. 한글 가격 읽기
+
+```typescript
+priceToKorean() // 50,000원 → "오만원"으로 변환
+// TTS가 숫자를 자연스럽게 읽을 수 있도록 함
+```
+
+---
+
+### 📊 데이터 흐름 예시
+
+**사용자가 "불고기 덮밥 2개 주세요"라고 말했을 때:**
+
+```
+1. Web Speech API
+   "불고기 덮밥 2개 주세요" (음성)
+   ↓
+   "불고기 덮밥 2개 주세요" (텍스트)
+
+2. processUserInput()
+   텍스트를 받아서 /api/chat으로 전송
+   ↓
+
+3. GPT-4 분석
+   {
+     "response_text": "네, 불고기 덮밥 2개를 장바구니에 담았습니다.",
+     "action": "add_to_cart",
+     "menu_ids": [1],
+     "quantities": [2]
+   }
+   ↓
+
+4. 화면 업데이트
+   onAddToCart(불고기덮밥, 2) 실행
+   장바구니에 추가됨
+   ↓
+
+5. TTS 재생
+   "네, 불고기 덮밥 2개를 장바구니에 담았습니다."
+   ↓
+
+6. 다시 듣기 시작
+   사용자의 다음 명령을 기다림
+```
+
+---
+
+### 🔄 페이지 관리
+
+**파일**: `app/page.tsx`
+
+전체 페이지 흐름을 관리하는 메인 컴포넌트입니다.
+
+#### 상태 관리
+
+| 상태 | 설명 |
+|------|------|
+| `mode` | 현재 어떤 화면인지 ("faceRecognition", "selection", "touch", "voice") |
+| `cartItems` | 장바구니에 담긴 메뉴들 |
+| `detectedAge` | 얼굴 인식으로 감지된 나이 |
+
+#### 페이지 전환 함수
+
+| 함수 | 동작 |
+|------|------|
+| `handleAgeDetected()` | 얼굴 인식 완료 → 모드 선택으로 이동 |
+| `handleSkipFaceRecognition()` | 건너뛰기 → 모드 선택으로 이동 |
+| `handleSelectMode()` | 터치/음성 주문 선택 |
+| `handleBack()` | 뒤로 가기 → 모드 선택으로 돌아감 |
+
+---
+
+### 🗂️ 주요 파일별 역할 요약
+
+| 파일 경로 | 역할 |
+|----------|------|
+| `app/page.tsx` | 전체 흐름 관리 및 페이지 라우팅 |
+| `components/FaceRecognition.tsx` | 얼굴 인식 화면 및 카메라 제어 |
+| `components/ModeSelection.tsx` | 주문 방식 선택 화면 |
+| `components/TouchOrderPage.tsx` | 터치 주문 전체 페이지 |
+| `components/VoiceOrderPageV2.tsx` | 음성 주문 전체 페이지 |
+| `components/CheckoutModal.tsx` | 결제 화면 및 결제 처리 |
+| `hooks/useVoiceInteractionV2.ts` | 음성 주문 핵심 로직 (STT, AI 처리, TTS) |
+| `hooks/useWebSpeechRecognition.ts` | Web Speech API 래퍼 |
+| `app/api/chat/route.ts` | GPT-4 대화 처리 API |
+| `app/api/tts/route.ts` | OpenAI TTS API |
+| `app/api/face-detection/route.ts` | Face++ 얼굴 인식 API |
+| `data/menu.ts` | 50개 메뉴 데이터 |
+
+---
+
 ## 향후 개선 계획
 
-- 
-- 
 - [ ] VAD 임계값 자동 조정
 - [ ] 실제 결제 게이트웨이 연동
 - [ ] 주문 히스토리 저장
